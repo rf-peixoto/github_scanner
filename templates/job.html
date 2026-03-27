@@ -1,0 +1,182 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="panel">
+  <div class="panel-title">{{ job.display_name or job.job_id }}</div>
+  <div class="meta-row">
+    <span id="job-state" class="badge state-{{ job.status }}">{{ job.status }}</span>
+    <span>created {{ job.created_at }}</span>
+    <a href="{{ url_for('index') }}">new scan</a>
+    <a href="{{ url_for('download_logs', job_id=job.job_id) }}">download logs</a>
+  </div>
+  <div class="progress-wrap">
+    <div class="progress-meta">
+      <span id="progress-label">{{ job.progress.current }}/{{ job.progress.total }} · {{ job.progress.phase }}</span>
+      <span id="progress-detail" class="muted">{{ job.progress.detail }}</span>
+    </div>
+    <div class="progress-bar"><div id="progress-fill" class="progress-fill" style="width: {{ job.progress.percent }}%"></div></div>
+  </div>
+  {% if job.domain_preview %}
+  <div class="muted">domains: {{ job.domain_preview|join(', ') }}{% if job.domain_preview|length >= 25 %} ...{% endif %}</div>
+  {% endif %}
+</div>
+
+<div class="grid two">
+  <section class="panel">
+    <div class="panel-title">live terminal</div>
+    <pre id="terminal" class="terminal"></pre>
+  </section>
+
+  <section class="panel">
+    <div class="panel-title">results</div>
+    <div id="result-box" class="result-box">
+      {% if job.error %}<div class="flash error">{{ job.error }}</div>{% endif %}
+      {% if job.result %}
+        <div class="summary-line">total findings: {{ job.result.total_written }}</div>
+        {% for item in job.result.domains %}
+          <div class="result-item">
+            <div><strong>{{ item.domain }}</strong> — {{ item.findings }} findings</div>
+            <div class="links">
+              <a href="{{ url_for('download_file', job_id=job.job_id, filename=item.csv) }}">{{ item.csv }}</a>
+              <a href="{{ url_for('download_file', job_id=job.job_id, filename=item.summary) }}">{{ item.summary }}</a>
+            </div>
+          </div>
+        {% endfor %}
+      {% else %}
+        <div class="muted">results will appear here when the scan finishes.</div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+
+{% if preview_rows and preview_columns %}
+<section class="panel">
+  <div class="panel-title">csv preview</div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          {% for key in preview_columns %}
+          <th>{{ key }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in preview_rows %}
+        <tr>
+          {% for key in preview_columns %}
+          <td>{{ row.get(key, '') }}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<script>
+const terminal = document.getElementById('terminal');
+const resultBox = document.getElementById('result-box');
+const stateBadge = document.getElementById('job-state');
+const progressLabel = document.getElementById('progress-label');
+const progressDetail = document.getElementById('progress-detail');
+const progressFill = document.getElementById('progress-fill');
+const endpoint = {{ url_for('job_status', job_id=job.job_id)|tojson }};
+const reloadedKey = `job-reloaded-{{ job.job_id }}`;
+
+function esc(s) {
+  return String(s)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+let renderedLogCount = 0;
+let renderedResultSignature = '';
+let pollTimer = null;
+
+function renderLogsIncremental(logs) {
+  if (!Array.isArray(logs)) return;
+  if (logs.length < renderedLogCount) {
+    terminal.innerHTML = '';
+    renderedLogCount = 0;
+  }
+  const wasNearBottom = terminal.scrollHeight - terminal.scrollTop - terminal.clientHeight < 30;
+  const frag = document.createDocumentFragment();
+  for (let i = renderedLogCount; i < logs.length; i++) {
+    const line = logs[i];
+    const span = document.createElement('span');
+    span.className = `log ${String(line.level || 'info')}`;
+    span.textContent = `[${String(line.ts || '')}] ${String(line.message || '')}`;
+    frag.appendChild(span);
+    frag.appendChild(document.createTextNode('\n'));
+  }
+  terminal.appendChild(frag);
+  renderedLogCount = logs.length;
+  if (wasNearBottom || renderedLogCount < 5) {
+    terminal.scrollTop = terminal.scrollHeight;
+  }
+}
+
+function renderProgress(data) {
+  const p = data.progress || {};
+  const current = Number(p.current || 0);
+  const total = Number(p.total || 0);
+  const percent = Math.max(0, Math.min(100, Number(p.percent || 0)));
+  const phase = String(p.phase || data.status || 'queued');
+  stateBadge.textContent = data.status || phase;
+  stateBadge.className = `badge state-${String(data.status || 'queued')}`;
+  progressLabel.textContent = `${current}/${total} · ${phase}`;
+  progressDetail.textContent = p.current_domain ? `${String(p.current_domain)} — ${String(p.detail || '')}` : String(p.detail || '');
+  progressFill.style.width = `${percent}%`;
+}
+
+function renderResult(data) {
+  const signature = JSON.stringify({error: data.error || '', result: data.result || null});
+  if (signature === renderedResultSignature) return;
+  renderedResultSignature = signature;
+  if (data.error) {
+    resultBox.innerHTML = `<div class="flash error">${esc(data.error)}</div>`;
+    return;
+  }
+  if (!data.result) {
+    resultBox.innerHTML = '<div class="muted">results will appear here when the scan finishes.</div>';
+    return;
+  }
+  let html = `<div class="summary-line">total findings: ${esc(data.result.total_written)}</div>`;
+  for (const item of data.result.domains) {
+    const csvUrl = {{ url_for('download_file', job_id=job.job_id, filename='__NAME__')|tojson }}.replace('__NAME__', encodeURIComponent(item.csv));
+    const sumUrl = {{ url_for('download_file', job_id=job.job_id, filename='__NAME__')|tojson }}.replace('__NAME__', encodeURIComponent(item.summary));
+    html += `<div class="result-item"><div><strong>${esc(item.domain)}</strong> — ${esc(item.findings)} findings</div><div class="links"><a href="${csvUrl}">${esc(item.csv)}</a><a href="${sumUrl}">${esc(item.summary)}</a></div></div>`;
+  }
+  resultBox.innerHTML = html;
+}
+
+async function refresh() {
+  try {
+    const resp = await fetch(endpoint, {cache: 'no-store'});
+    const data = await resp.json();
+    renderProgress(data);
+    renderLogsIncremental(data.logs || []);
+    renderResult(data);
+    if (data.status === 'running' || data.status === 'queued') {
+      pollTimer = setTimeout(refresh, 1200);
+      return;
+    }
+    if ((data.status === 'finished' || data.status === 'failed') && !sessionStorage.getItem(reloadedKey)) {
+      sessionStorage.setItem(reloadedKey, '1');
+      window.location.reload();
+      return;
+    }
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  } catch (err) {
+    progressDetail.textContent = `status refresh failed: ${String(err)}`;
+    pollTimer = setTimeout(refresh, 3000);
+  }
+}
+refresh();
+</script>
+{% endblock %}
