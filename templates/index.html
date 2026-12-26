@@ -1,0 +1,48 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="grid two">
+  <section class="panel">
+    <div class="panel-title">new scan</div>
+    {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+    <form method="post" action="{{ url_for('start') }}" enctype="multipart/form-data" class="form-grid">
+      <label>
+        <span>single domain</span>
+        <input type="text" name="domain" placeholder="example.com">
+      </label>
+      <label>
+        <span>domain file (.txt)</span>
+        <input type="file" name="domains_file" accept=".txt">
+      </label>
+      <div class="grid two compact">
+        <label><span>pages</span><input type="number" name="pages" value="5" min="1" max="20"></label>
+        <label><span>per page</span><input type="number" name="per_page" value="100" min="1" max="100"></label>
+        <label><span>delay</span><input type="number" name="delay" value="1.5" min="0" step="0.1"></label>
+        <label><span>max blob bytes</span><input type="number" name="max_blob_bytes" value="4096" min="1024" step="1024"></label>
+        <label><span>history commits</span><input type="number" name="history_commits" value="15" min="0"></label>
+        <label><span>history max repos</span><input type="number" name="history_max_repos" value="40" min="1"></label>
+        <label><span>history max files/commit</span><input type="number" name="history_max_files_per_commit" value="300" min="1"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="no_history"> <span>disable history scan</span></label>
+      <label class="check"><input type="checkbox" name="include_debug_columns"> <span>include debug_reasons in CSV</span></label>
+      <button type="submit">run scan</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <div class="panel-title">recent jobs</div>
+    <div class="terminal-list">
+      {% if recent_jobs %}
+        {% for job in recent_jobs %}
+          <a class="job-row" href="{{ url_for('job_view', job_id=job.job_id) }}">
+            <span class="job-id">{{ job.display_name or job.job_id }}</span>
+            <span class="job-state state-{{ job.status }}">{{ job.status }}</span>
+            <span class="job-time">{{ job.created_at }}</span>
+          </a>
+        {% endfor %}
+      {% else %}
+        <div class="empty">no jobs yet</div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+{% endblock %}
